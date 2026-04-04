@@ -17,6 +17,8 @@
  *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
  */
 
+#include <algorithm>
+
 #include <tools/fldunit.hxx>
 #include <vcl/svapp.hxx>
 #include <vcl/idle.hxx>
@@ -328,8 +330,9 @@ void SvxCharNamePage::Initialize()
     SetExchangeSupport();
 
     Link<weld::ComboBox&,void> aLink = LINK(this, SvxCharNamePage, FontModifyComboBoxHdl_Impl);
+    Link<weld::ComboBox&,void> aStyleLink = LINK(this, SvxCharNamePage, FontStyleModifyHdl_Impl);
     m_xWestFontNameLB->connect_changed(aLink);
-    m_xWestFontStyleLB->connect_changed(aLink);
+    m_xWestFontStyleLB->connect_changed(aStyleLink);
     m_xWestFontSizeLB->connect_changed(aLink);
     m_xWestFontLanguageLB->connect_changed(aLink);
 
@@ -337,14 +340,14 @@ void SvxCharNamePage::Initialize()
     m_xWestFontVariationsButton->connect_clicked(LINK(this, SvxCharNamePage, FontVariationButtonClicked));
 
     m_xEastFontNameLB->connect_changed(aLink);
-    m_xEastFontStyleLB->connect_changed(aLink);
+    m_xEastFontStyleLB->connect_changed(aStyleLink);
     m_xEastFontSizeLB->connect_changed(aLink);
     m_xEastFontLanguageLB->connect_changed(aLink);
     m_xEastFontFeaturesButton->connect_clicked(LINK(this, SvxCharNamePage, FontFeatureButtonClicked));
     m_xEastFontVariationsButton->connect_clicked(LINK(this, SvxCharNamePage, FontVariationButtonClicked));
 
     m_xCTLFontNameLB->connect_changed(aLink);
-    m_xCTLFontStyleLB->connect_changed(aLink);
+    m_xCTLFontStyleLB->connect_changed(aStyleLink);
     m_xCTLFontSizeLB->connect_changed(aLink);
     m_xCTLFontLanguageLB->connect_changed(aLink);
     m_xCTLFontFeaturesButton->connect_clicked(LINK(this, SvxCharNamePage, FontFeatureButtonClicked));
@@ -510,6 +513,62 @@ std::vector<vcl::font::VariationAxis> getFontVariationAxes(OUString const& rFont
     return vAxes;
 }
 
+// Settings of the given font style, covering every axis: the default instance
+// reports no coordinates of its own, and a named instance need not pin them all.
+std::vector<vcl::font::Variation> getFontVariations(const FontList& rFontList,
+                                                    const OUString& rFontName,
+                                                    const OUString& rStyleName, VirtualDevice& rVDev)
+{
+    if (rFontName.isEmpty() || rStyleName.isEmpty() || !rFontList.IsAvailable(rFontName))
+        return {};
+
+    rVDev.SetOutputSizePixel(Size(10, 10));
+    rVDev.SetFont(rFontList.Get(rFontName, rStyleName));
+
+    const std::vector<vcl::font::Variation> aCurrent = rVDev.GetFontVariations();
+    std::vector<vcl::font::VariationAxis> aAxes;
+    rVDev.GetFontVariationAxes(aAxes);
+
+    std::vector<vcl::font::Variation> aVariations;
+    for (const auto& rAxis : aAxes)
+    {
+        auto it = std::find_if(aCurrent.begin(), aCurrent.end(),
+                               [&rAxis](const auto& rVar) { return rVar.nTag == rAxis.nTag; });
+        aVariations.push_back(
+            { rAxis.nTag, it != aCurrent.end() ? it->fValue : rAxis.fDefaultValue });
+    }
+
+    std::sort(aVariations.begin(), aVariations.end(),
+              [](const auto& rA, const auto& rB) { return rA.nTag < rB.nTag; });
+    return aVariations;
+}
+
+// Named instances are more robust than explicit settings, so settings that
+// describe one are stored as the font style instead.
+OUString findNamedInstance(const FontList& rFontList, const OUString& rFontName,
+                           const FontStyleBox& rStyleBox,
+                           const std::vector<vcl::font::Variation>& rVariations,
+                           VirtualDevice& rVDev)
+{
+    std::vector<vcl::font::Variation> aVariations(rVariations);
+    std::sort(aVariations.begin(), aVariations.end(),
+              [](const auto& rA, const auto& rB) { return rA.nTag < rB.nTag; });
+
+    // Several styles can share the same settings, e.g. when italic is a face of
+    // its own, so don't move away from the selected one if it still fits.
+    const OUString sActive = rStyleBox.get_active_text();
+    if (getFontVariations(rFontList, rFontName, sActive, rVDev) == aVariations)
+        return sActive;
+
+    for (int i = 0, nCount = rStyleBox.get_count(); i < nCount; ++i)
+    {
+        const OUString sStyleName = rStyleBox.get_text(i);
+        if (getFontVariations(rFontList, rFontName, sStyleName, rVDev) == aVariations)
+            return sStyleName;
+    }
+
+    return OUString();
+}
 }
 
 void SvxCharNamePage::EnableFeatureButton(const weld::Widget& rNameBox)
@@ -1218,6 +1277,14 @@ IMPL_LINK(SvxCharNamePage, FontModifyComboBoxHdl_Impl, weld::ComboBox&, rBox, vo
     FontModifyHdl_Impl(rBox);
 }
 
+IMPL_LINK(SvxCharNamePage, FontStyleModifyHdl_Impl, weld::ComboBox&, rBox, void)
+{
+    // Picking a style is picking a named instance, which supersedes any
+    // explicit settings.
+    m_oFontVariations.emplace();
+    FontModifyHdl_Impl(rBox);
+}
+
 IMPL_LINK(SvxCharNamePage, FontFeatureButtonClicked, weld::Button&, rButton, void)
 {
     OUString sFontName;
@@ -1253,24 +1320,39 @@ IMPL_LINK(SvxCharNamePage, FontFeatureButtonClicked, weld::Button&, rButton, voi
 
 IMPL_LINK(SvxCharNamePage, FontVariationButtonClicked, weld::Button&, rButton, void)
 {
-    OUString sFontName;
-
     if (&rButton == m_xWestFontVariationsButton.get())
-        sFontName = GetPreviewFont().GetFamilyName();
+    {
+        m_sFontVariationsFontName = GetPreviewFont().GetFamilyName();
+        m_pFontVariationsStyleBox = m_xWestFontStyleLB.get();
+    }
     else if (&rButton == m_xEastFontVariationsButton.get())
-        sFontName = GetPreviewCJKFont().GetFamilyName();
+    {
+        m_sFontVariationsFontName = GetPreviewCJKFont().GetFamilyName();
+        m_pFontVariationsStyleBox = m_xEastFontStyleLB.get();
+    }
     else if (&rButton == m_xCTLFontVariationsButton.get())
-        sFontName = GetPreviewCTLFont().GetFamilyName();
+    {
+        m_sFontVariationsFontName = GetPreviewCTLFont().GetFamilyName();
+        m_pFontVariationsStyleBox = m_xCTLFontStyleLB.get();
+    }
 
-    if (sFontName.isEmpty())
+    if (m_sFontVariationsFontName.isEmpty() || !m_pFontVariationsStyleBox)
         return;
 
-    std::vector<vcl::font::VariationAxis> aAxes = getFontVariationAxes(sFontName, *m_xVDev);
+    std::vector<vcl::font::VariationAxis> aAxes
+        = getFontVariationAxes(m_sFontVariationsFontName, *m_xVDev);
     if (aAxes.empty())
         return;
 
-    m_xFontVariationsPopup = std::make_unique<cui::FontVariationsPopup>(
-        &rButton, aAxes, m_oFontVariations.value_or(std::vector<vcl::font::Variation>()));
+    // Without explicit settings, start from those of the selected named instance.
+    std::vector<vcl::font::Variation> aVariations
+        = m_oFontVariations.value_or(std::vector<vcl::font::Variation>());
+    if (aVariations.empty())
+        aVariations = getFontVariations(GetFontList(), m_sFontVariationsFontName,
+                                        m_pFontVariationsStyleBox->get_active_text(), *m_xVDev);
+
+    m_xFontVariationsPopup
+        = std::make_unique<cui::FontVariationsPopup>(&rButton, aAxes, aVariations);
     m_xFontVariationsPopup->connect_changed(LINK(this, SvxCharNamePage, FontVariationsChangedHdl));
     m_xFontVariationsPopup->popup_at_rect(&rButton,
                                           tools::Rectangle(Point(0, 0), rButton.get_preferred_size()));
@@ -1278,10 +1360,20 @@ IMPL_LINK(SvxCharNamePage, FontVariationButtonClicked, weld::Button&, rButton, v
 
 IMPL_LINK_NOARG(SvxCharNamePage, FontVariationsChangedHdl, cui::FontVariationsPopup&, void)
 {
-    if (!m_xFontVariationsPopup)
+    if (!m_xFontVariationsPopup || !m_pFontVariationsStyleBox)
         return;
 
-    m_oFontVariations = m_xFontVariationsPopup->getVariations();
+    std::vector<vcl::font::Variation> aVariations = m_xFontVariationsPopup->getVariations();
+    OUString sStyleName = findNamedInstance(GetFontList(), m_sFontVariationsFontName,
+                                            *m_pFontVariationsStyleBox, aVariations, *m_xVDev);
+    // Settings that describe no named instance leave the style empty, keeping
+    // the one they replaced would be misleading.
+    m_pFontVariationsStyleBox->set_active_or_entry_text(sStyleName);
+    if (sStyleName.isEmpty())
+        m_oFontVariations = std::move(aVariations);
+    else
+        m_oFontVariations.emplace();
+
     UpdatePreview_Impl();
 }
 

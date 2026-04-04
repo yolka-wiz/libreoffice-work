@@ -423,6 +423,7 @@ public:
     void save_value() { m_xComboBox->save_value(); }
     OUString const& get_saved_value() const { return m_xComboBox->get_saved_value(); }
     int get_count() const { return m_xComboBox->get_count(); }
+    OUString get_text(int nPos) const { return m_xComboBox->get_text(nPos); }
     int find_text(const OUString& rStr) const { return m_xComboBox->find_text(rStr); }
 private:
     FontStyleBox(const FontStyleBox& ) = delete;
