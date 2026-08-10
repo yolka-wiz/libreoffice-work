@@ -52,6 +52,7 @@
 #include <editeng/formatbreakitem.hxx>
 #include <editeng/pbinitem.hxx>
 #include <editeng/udlnitem.hxx>
+#include <editeng/wghtitem.hxx>
 #include <editeng/colritem.hxx>
 #include <editeng/xmlcnitm.hxx>
 #include <editeng/fontitem.hxx>
@@ -575,24 +576,51 @@ static void lcl_FormatPostIt(
         pIDCO->SplitNode( *aPam.GetPoint(), false );
     }
 
-    OUString aStr = SwViewShell::GetShellRes()->aPostItPage +
-        sTmp +
-        OUString::number( nPageNo ) +
-        " ";
+    // Make the printed comments easier to read: separate the fields with the
+    // locale-aware list separator and print the labels in bold (tdf#90152).
+    SvtSysLocale aSysLocale;
+    const OUString aListSep = aSysLocale.GetLocaleData().getListSep() + " ";
+
+    // Build the header line and remember the ranges of the labels, which are
+    // formatted in bold below.
+    std::vector<std::pair<sal_Int32, sal_Int32>> aLabelRanges;
+    OUString aStr;
+    auto appendLabel = [&aStr, &aLabelRanges](const OUString& rLabel)
+    {
+        aLabelRanges.emplace_back( aStr.getLength(), aStr.getLength() + rLabel.getLength() );
+        aStr += rLabel;
+    };
+
+    appendLabel( SwViewShell::GetShellRes()->aPostItPage );
+    aStr += sTmp + OUString::number( nPageNo );
     if( nLineNo )
     {
-        aStr += SwViewShell::GetShellRes()->aPostItLine +
-            sTmp +
-            OUString::number( nLineNo ) +
-            " ";
+        aStr += aListSep;
+        appendLabel( SwViewShell::GetShellRes()->aPostItLine );
+        aStr += sTmp + OUString::number( nLineNo );
     }
-    SvtSysLocale aSysLocale;
-    aStr += SwViewShell::GetShellRes()->aPostItAuthor +
-        sTmp + pField->GetPar1() + " " +
+    aStr += aListSep;
+    appendLabel( SwViewShell::GetShellRes()->aPostItAuthor );
+    aStr += sTmp + pField->GetPar1() + " " +
         /*(LocaleDataWrapper&)*/aSysLocale.GetLocaleData().getDate( pField->GetDate() );
     if(pField->GetResolved())
         aStr += " " + SwResId(STR_RESOLVED);
+
+    // Insert the header and then format the labels in bold.
+    const sal_Int32 nInsPos = aPam.GetPoint()->GetContentIndex();
+    SwTextNode* pTextNode = aPam.GetPoint()->GetNode().GetTextNode();
     pIDCO->InsertString( aPam, aStr );
+    if (pTextNode)
+    {
+        SvxWeightItem aBold( WEIGHT_BOLD, RES_CHRATR_WEIGHT );
+        for (const auto& rLabel : aLabelRanges)
+        {
+            SwPosition aStart( *pTextNode, nInsPos + rLabel.first );
+            SwPosition aEnd( *pTextNode, nInsPos + rLabel.second );
+            SwPaM aLabel( aStart, aEnd );
+            pIDCO->InsertPoolItem( aLabel, aBold, SetAttrMode::DONTEXPAND );
+        }
+    }
 
     pIDCO->SplitNode( *aPam.GetPoint(), false );
     aStr = pField->GetPar2();
