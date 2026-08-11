@@ -32,6 +32,7 @@
 #include <txtfrm.hxx>
 #include <ndtxt.hxx>
 #include <editeng/paravertalignitem.hxx>
+#include <vcl/mapmod.hxx>
 
 namespace com::sun::star::linguistic2 { class XHyphenatedWord; }
 
@@ -123,6 +124,30 @@ class SwTextSizeInfo : public SwTextInfo
 {
 private:
     typedef std::map<SwLinePortion const*, SwTwips> SwTextPortionMap;
+
+    // Memoization of the last constant-string text measurement
+    // (GetTextSize(OUString const&)): during formatting, Writer measures
+    // constant strings such as " ", "-", the fill char or "10 spaces" once per
+    // line / tab stop / paint. Their size only depends on the physical font,
+    // the output device(s), the map modes and the layout state, so the last
+    // result is cached and the text-shaping pipeline
+    // (vcl::SalLayoutGlyphsCache::GetLayoutGlyphs) is not re-run for every
+    // line. See SwTextSizeInfo::GetTextSize(OutputDevice*, ...) in inftxt.cxx.
+    struct ConstTextSizeKey
+    {
+        const void* pFontId = nullptr;      // SwFont font-cache id ("magic number")
+        sal_uInt16 nFontIdx = 0;            // SwFont font-cache index
+        const OutputDevice* pOut = nullptr; // device the string is measured on
+        vcl::MapMode aOutMapMode;           // device map mode (affects units)
+        vcl::MapMode aRefMapMode;           // reference-device map mode
+        sal_uInt8 nLayoutMode = 0;          // underlying vcl::text::ComplexTextLayoutFlags
+        bool bRtl = false;                  // OutputDevice::IsRTLEnabled()
+        bool bSnapToGrid = false;           // SwTextSizeInfo::SnapToGrid() (CJK grid path)
+        OUString aText;
+    };
+    mutable ConstTextSizeKey m_aConstTextSizeKey;
+    mutable SwPositiveSize m_aConstTextSize;
+    mutable bool m_bConstTextSizeValid = false;
 
 protected:
     // during formatting, a small database is built, mapping portion pointers

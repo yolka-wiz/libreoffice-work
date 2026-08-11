@@ -418,13 +418,58 @@ SwPositiveSize SwTextSizeInfo::GetTextSize( OutputDevice* pOutDev,
                                      const TextFrameIndex nIndex,
                                      const TextFrameIndex nLength) const
 {
+    // Memoize constant-string text measurements: Writer measures " ", "-", the
+    // fill char, "10 spaces", ... once per line / tab stop / paint during
+    // formatting. Their size only depends on the physical font, the output
+    // device(s), the map modes and the layout state, so the last result is
+    // cached and the text-shaping pipeline (vcl::SalLayoutGlyphsCache) is not
+    // re-run for every line.
+    const bool bMemoizable = pSI == nullptr
+                             && nIndex == TextFrameIndex(0)
+                             && nLength == TextFrameIndex(rText.getLength());
+    if (bMemoizable)
+    {
+        const OutputDevice* pOut = pOutDev;
+        if (m_bConstTextSizeValid && m_aConstTextSizeKey.pFontId != nullptr
+            && m_aConstTextSizeKey.pFontId == m_pFnt->GetFntCacheId()
+            && m_aConstTextSizeKey.nFontIdx == m_pFnt->GetFntIndex()
+            && m_aConstTextSizeKey.pOut == pOut
+            && m_aConstTextSizeKey.aOutMapMode == pOut->GetMapMode()
+            && m_aConstTextSizeKey.aRefMapMode == m_pRef->GetMapMode()
+            && m_aConstTextSizeKey.nLayoutMode
+                   == static_cast<sal_uInt8>(pOut->GetLayoutMode())
+            && m_aConstTextSizeKey.bRtl == pOut->IsRTLEnabled()
+            && m_aConstTextSizeKey.bSnapToGrid == SnapToGrid()
+            && m_aConstTextSizeKey.aText == rText)
+        {
+            return m_aConstTextSize;
+        }
+    }
+
     SwDrawTextInfo aDrawInf(m_pVsh, *pOutDev, pSI, rText, nIndex, nLength,
                             /*layout context*/ std::nullopt);
     aDrawInf.SetFrame( m_pFrame );
     aDrawInf.SetFont( m_pFnt );
     aDrawInf.SetSnapToGrid( SnapToGrid() );
     aDrawInf.SetKanaComp( 0 );
-    return SwPositiveSize(m_pFnt->GetTextSize_( aDrawInf ));
+    SwPositiveSize aSize(m_pFnt->GetTextSize_( aDrawInf ));
+
+    if (bMemoizable)
+    {
+        m_bConstTextSizeValid = true;
+        m_aConstTextSizeKey.pFontId = m_pFnt->GetFntCacheId();
+        m_aConstTextSizeKey.nFontIdx = m_pFnt->GetFntIndex();
+        m_aConstTextSizeKey.pOut = pOutDev;
+        m_aConstTextSizeKey.aOutMapMode = pOutDev->GetMapMode();
+        m_aConstTextSizeKey.aRefMapMode = m_pRef->GetMapMode();
+        m_aConstTextSizeKey.nLayoutMode
+            = static_cast<sal_uInt8>(pOutDev->GetLayoutMode());
+        m_aConstTextSizeKey.bRtl = pOutDev->IsRTLEnabled();
+        m_aConstTextSizeKey.bSnapToGrid = SnapToGrid();
+        m_aConstTextSizeKey.aText = rText;
+        m_aConstTextSize = aSize;
+    }
+    return aSize;
 }
 
 SwPositiveSize

@@ -196,6 +196,13 @@ public:
     inline void SetActual( SwFontScript nNew );
     const SvxFont& GetActualFont() const { return m_aSub[m_nActual]; }
 
+    // Physical font identity of the currently active sub-font inside the font
+    // cache (cf. SwFntAccess / SwFntObj). Used to detect font changes when
+    // memoizing text-measurement results (e.g. the width of a constant string
+    // such as a space is constant for a given physical font).
+    const void* GetFntCacheId() const { return m_aSub[m_nActual].m_nFontCacheId; }
+    sal_uInt16 GetFntIndex() const { return m_aSub[m_nActual].m_nFontIndex; }
+
     // gets a font cache id via SwFntAccess
     void AllocFontCacheId( SwViewShell const *pSh, SwFontScript nWhich );
     // set background color
